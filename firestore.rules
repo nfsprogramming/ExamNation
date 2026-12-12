@@ -1,0 +1,62 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    // User profiles: users can read their own profile; can create with role == 'student' only;
+    // cannot self-escalate role. Admins can read all profiles.
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow create: if isOwner(userId)
+        && request.resource.data.role == 'student'
+        && request.resource.data.keys().hasOnly(['displayName', 'email', 'photoURL', 'role', 'createdAt']);
+      allow update: if isOwner(userId)
+        && request.resource.data.role == resource.data.role;
+      allow delete: if false;
+    }
+
+    // Exam results: authenticated users can read leaderboard/own results, and only create their own
+    // with bounded numeric values. Results are immutable once submitted.
+    match /results/{resultId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.score is int
+        && request.resource.data.totalMarks is int
+        && request.resource.data.totalMarks > 0
+        && request.resource.data.score >= 0
+        && request.resource.data.score <= request.resource.data.totalMarks
+        && request.resource.data.pct >= 0
+        && request.resource.data.pct <= 100
+        && request.resource.data.violations >= 0;
+      allow update, delete: if false;
+    }
+
+    // Live presence: users can only manage their own presence doc
+    match /presence/{userId} {
+      allow read: if isSignedIn();
+      allow write: if isOwner(userId)
+        && request.resource.data.userId == request.auth.uid;
+    }
+
+    // Proctoring violations: students can write their own counter; only admins can read all
+    match /violations/{docId} {
+      allow read: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow write: if isSignedIn()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.count is int
+        && request.resource.data.count >= 0;
+    }
+  }
+}
